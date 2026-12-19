@@ -1,73 +1,157 @@
-# Pyfitradeoff
-Pyfitradeoff is a Python library that implements the Flexible and Interactive
-Tradeoff (FITradeoff) multi-criteria decision analysis (MCDA) method.
-This implementation includes the original FITradeoff heuristic and two
-optimized variants, LR (Logistic Regression) FITradeoff and FR (Full Recall)
-FITradeoff, designed to minimize the number of questions required from a
-Decision Maker (DM) to reach a final recommendation.
+# pyfitradeoff
 
-The library is based on the research presented in:
-*Efficient preference elicitation in FITradeoff: a sampling and machine
-learning-based query selection approach*.
+Python implementation of the Flexible and Interactive Tradeoff (FITradeoff) method for
+multiple-criteria choice problems with an additive value model. The decision maker
+answers simple tradeoff questions between two hypothetical consequences; the method
+stops when a single alternative can still be the best one.
 
-## Key Features
-- **Standard FITradeoff**: Implementation of the original method using the
-traditional distance heuristic.
-- **LR FITradeoff**: An optimized variant using MCMC sampling and a Logistic
-Regression classifier to select questions that maximize information gain
-in the weights vector space.
-- **FR FITradeoff**: An optimized variant utilizing an ad-hoc classifier
-designed to maximize query recall and the separation of potentially optimal
-alternatives.
-- **Simulation Tools**: A script to run repeatable randomized experiments and
-compare the proposed methods.
+The package provides three ways of selecting the next question:
+
+| Method | Class | Question selection |
+| --- | --- | --- |
+| Original | `FITradeoff` | Midpoint heuristic of de Almeida et al. (2016). |
+| LR | `OptFITradeoff(method="LR")` | Samples the feasible weights, targets the least frequent potentially optimal alternative and separates it with a class-balanced logistic regression. |
+| FR | `OptFITradeoff(method="FR")` | Same sampling and target, with a full-recall boundary chosen by specificity and LR as fallback. |
+
+The repository also contains the choice heuristics of Ciomek, Kadziński and Tervonen
+(2017) as comparators, the inputs and runners of the experiments in the accompanying
+paper, and two interactive applications for trying the methods on your own data.
 
 ## Installation
+
+Python 3.12 or later is required.
+
 ```bash
 pip install pyfitradeoff
 ```
 
-## Usage
-The solver provides a consistent interface for all variants. If a weights
-vector is provided during initialization, the `step()` method automatically
-simulates the decision-maker response. The solver raises a 
-`BestAlternativeFound` exception when the preference elicitation process 
-identifies a unique optimal alternative.
+This installs the engines only. The Qt interface is optional:
+
+```bash
+pip install "pyfitradeoff[gui]"
+```
+
+## Quick start
+
+The engine receives the marginal values of the alternatives, with criteria in
+descending order of weight, and the known weight pattern. It returns one question at a
+time and accepts the answer.
+
 ```python
 import numpy as np
-from pyfitradeoff import FITradeoff, OptFITradeoff, BestAlternativeFound
+from pyfitradeoff import OptFITradeoff, Pattern
 
-n_alternatives = 10
-n_criteria = 5
+values = np.array([[0.8, 0.0], [0.0, 1.0]])
+engine = OptFITradeoff(values, Pattern.UNIFORM, method="FR", seed=42)
 
-consequences = np.random.rand(n_alternatives, n_criteria)
-weights = np.array([0.35, 0.25, 0.20, 0.15, 0.05])
+while engine.winner is None:
+    question = engine.next_question()
+    # Profile A raises criterion question.criterion_idx to marginal value
+    # question.ratio; profile B raises the next criterion to its best level.
+    prefer_first = True  # The decision maker's answer.
+    engine.answer(prefer_first)
 
-solver = OptFITradeoff(consequences=consequences, weights=weights, method="FR")
-try:
-    while True:
-        solver.step()
-except BestAlternativeFound as e:
-    print(e)
+print(engine.winner)
 ```
 
-## Experiment
-To replicate the experiments described in the associated paper, the library
-includes a script:
+To simulate a decision maker with known weights:
 
 ```python
-from pyfitradeoff.experiments import randomized_experiment
+import numpy as np
+from pyfitradeoff import FITradeoff, run_simulation, weight_pattern
 
-randomized_experiment.main()
+values = np.array([[0.8, 0.0], [0.0, 1.0]])
+weights = np.array([0.6, 0.4])
+engine = FITradeoff(values, weight_pattern(weights))
+winner = run_simulation(engine, weights, max_questions=30)
 ```
+
+The [engine guide](docs/engine.md) covers the preference assumptions, the LR and FR
+settings, inconsistent answers, CSV preparation and cost records.
+
+## Interactive use
+
+```bash
+pyfitradeoff examples/decision_problem.csv --method FR
+pyfitradeoff-gui
+```
+
+Both applications start from a table of raw performances, ask for criterion directions
+and the ranking of the criteria, and then run the original, LR or FR method on the same
+problem, so the three can be compared question by question. See the
+[interface guide](docs/interfaces.md).
+
+## Repository layout
+
+| Path | Content | Available from |
+| --- | --- | --- |
+| `src/pyfitradeoff/` | Engines, questions, cost records, simulation driver and CSV preparation. | `pip install pyfitradeoff` |
+| `src/pyfitradeoff/app/` | Terminal and Qt interfaces. Importing `pyfitradeoff` does not load them. | The `gui` extra, for Qt |
+| `comparisons/` | Ciomek, Kadziński and Tervonen choice heuristics and their verification. See [its guide](comparisons/README.md). | Source checkout |
+| `examples/` | Example decision problem and the case-study inputs. See [its guide](examples/README.md). | Source checkout |
+| `experiments/` | Runners of the generated-data and case-study experiments. See [its guide](experiments/README.md). | Source checkout |
+| `notebooks/` | JupyterLab notebooks that call the runners. | Source checkout, `notebook` extra |
+
+## Reproducing the experiments
+
+From a source checkout, with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv run --extra notebook jupyter lab notebooks/
+```
+
+| Notebook | Content |
+| --- | --- |
+| [Generated experiments](notebooks/01_generated_experiments.ipynb) | Broad 7200-instance study, larger instances, target and parameter checks, comparator and answer-convention check. |
+| [Case studies](notebooks/02_case_studies.ipynb) | Water-management and battery illustrations, and four additional literature cases. |
+| [Worked example](notebooks/03_worked_example.ipynb) | The three-alternative example, question by question. |
+
+All inputs are generated from fixed seeds or read from `examples/`. The same runners
+work from the terminal; the [experiment guide](experiments/README.md) lists the
+protocols, settings and commands. Results are written under the ignored `data/` folder.
 
 ## Citation
+
 If you use this library in your research, please cite:
-```text
-Zhao, Q., Balugani, E., Lolli, F., & Gamberini, R. (2026). 
-Efficient preference elicitation in FITradeoff: a sampling and machine
-learning-based query selection approach.
+
+> Balugani, E., Zhao, Q., Lolli, F., & Gamberini, R. (2026). Efficient preference
+> elicitation in flexible and interactive tradeoff using sampling and machine learning
+> for query selection. Manuscript submitted for publication.
+
+```bibtex
+@unpublished{balugani2026fitradeoff,
+  author = {Balugani, Elia and Zhao, Qian and Lolli, Francesco and Gamberini, Rita},
+  title = {Efficient preference elicitation in flexible and interactive tradeoff using sampling and machine learning for query selection},
+  year = {2026},
+  note = {Manuscript submitted for publication},
+}
 ```
 
+## References
+
+The original FITradeoff method:
+
+> de Almeida, A. T., de Almeida, J. A., Costa, A. P. C. S., & de Almeida-Filho, A. T.
+> (2016). A new method for elicitation of criteria weights in additive models: Flexible
+> and interactive tradeoff. *European Journal of Operational Research*, 250(1), 179–191.
+> <https://doi.org/10.1016/j.ejor.2015.08.058>
+
+The comparison heuristics in `comparisons/`:
+
+> Ciomek, K., Kadziński, M., & Tervonen, T. (2017). Heuristics for selecting pair-wise
+> elicitation questions in multiple criteria choice problems. *European Journal of
+> Operational Research*, 262(2), 693–707. <https://doi.org/10.1016/j.ejor.2017.04.021>
+
+> Ciomek, K., Kadziński, M., & Tervonen, T. (2017). Heuristics for prioritizing
+> pair-wise elicitation questions with additive multi-attribute value models. *Omega*,
+> 71, 27–45. <https://doi.org/10.1016/j.omega.2016.08.012>
+
+The case-study inputs under `examples/` reproduce values published in the studies
+cited in that folder. They remain the work of their authors and are included only to
+reproduce the experiments.
+
 ## License
-This project is licensed under the MIT License.
+
+The code is released under the [MIT License](LICENSE). The licence does not extend to
+the case-study data described above. Optional third-party dependencies, including Qt
+through PySide6, retain their own licences.
