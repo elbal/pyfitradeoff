@@ -1,365 +1,477 @@
+from collections.abc import Callable
 from enum import Enum, auto
+from time import perf_counter, process_time
+
 import numpy as np
-from numpy import typing as npt
 from ortools.linear_solver import pywraplp
 
+from .costs import CostRecord, SolverCosts
+from .questions import TradeoffQuestion
 
-class BestAlternativeFound(Exception):
-    """
-    Exception raised if the best alternative has already been found.
-    """
+
+class InconsistentAnswer(Exception):
+    """Signal a rejected answer that would empty the feasible weight space."""
+
+
+class QuestionBudgetExceeded(Exception):
+    """Signal that a budgeted driver stopped with multiple possible winners."""
 
 
 class Pattern(Enum):
-    """
-    Weights vector pattern.
+    """Uniform means w[-1] >= 0.5 * w[0]; modal uses the reverse bound."""
 
-    If it is uniform all the weights are similar, if it is modal the first
-    weights are way larger than the last ones.
-    """
     UNIFORM = auto()
     MODAL = auto()
 
 
 class AlternativeEvaluator:
-    """
-    Optimization problem that, given a set of alternatives, finds if a
-    selected alternative can be the best one.
-
-    One alternative (i) can be the best one if, given its consequences C[i, :],
-    a weight vector (w) exists such that:
-
-    C[i, :] @ w >= C[k, :] @ w for every other alternative k
-
-    Other constraints:
-
-    sum(w) = 1
-
-    w[j] >= margin
-
-    w[j] >= w[j+1] for every j (weights are ordered)
-
-    And:
-
-    0.5*w[0] <= w[-1] (uniform pattern)
-
-    or
-
-    0.5*w[0] >= w[-1] (modal pattern)
-
-
-    Constraints of type:
-
-    a[j]*w[j]+a[h]*w[h] <= b[j, h]
-
-    Can also be imposed to restrict the space of feasible weight vectors.
+    """Certify whether a candidate can be best, including ties.
 
     Parameters
     ----------
-    consequences : npt.NDArray[np.float64]
-        Matrix of consequences.
+    consequences : numpy.ndarray
+        Fixed marginal values, shaped (alternatives, criteria).
     pattern : Pattern
-        Pattern type.
+        Uniform/modal prior on the last weight relative to the first.
     selected_alternative : int
-        Index of the selected alternative.
+        Candidate required to be at least as good as every competitor.
+    margin : float, optional
+        Minimum normalized weight and minimum adjacent weight difference.
 
     Attributes
     ----------
-    consequences : npt.NDArray[np.float64]
-        Matrix of consequences.
-    pattern : Pattern
-        Pattern type.
-    selected_alternative : int
-        Index of the selected alternative.
     is_solved : bool
-        Has the problem been solved.
+        Whether the current constraints have a solved or cached certificate.
     is_optimal : bool
-        Is there a weight vector making the selected alternative the best one.
+        Whether the candidate is feasible when is_solved is true.
+
+    Notes
+    -----
+    Weights sum to one and follow descending criterion order. The objective
+    maximizes the candidate's utility to obtain a supporting weight vector.
+    Additional constraints use closed inequalities. A cached optimum remains
+    valid when it satisfies a newly added constraint, avoiding another solve.
     """
+
     def __init__(
-            self, consequences: npt.NDArray[np.float64], pattern: Pattern,
-            selected_alternative: int, margin: float = 1e-6):
+        self,
+        consequences: np.ndarray[tuple[int, int], np.dtype[np.float64]],
+        pattern: Pattern,
+        selected_alternative: int,
+        margin: float = 1e-6,
+    ) -> None:
         self.consequences = consequences
         self.pattern = pattern
         self.selected_alternative = selected_alternative
         self.margin = margin
-        self._solver = pywraplp.Solver.CreateSolver("GLOP")
         self.is_solved = False
         self.is_optimal = False
-
-        n_weights = self.consequences.shape[1]
+        self._witness = None
+        self._solver = pywraplp.Solver.CreateSolver("GLOP")
+        n_weights = consequences.shape[1]
         self._weights = [
-            self._solver.NumVar(self.margin, 1.0, f"w[{j}]")
-            for j in range(n_weights)]
-        self._solver.Add(sum(self._weights) == 1)
-        for i in range(n_weights-1):
+            self._solver.NumVar(margin, 1.0, f"w[{weight_idx}]")
+            for weight_idx in range(n_weights)
+        ]
+        self._solver.Add(sum(self._weights) == 1.0)
+        for weight_idx in range(n_weights - 1):
             self._solver.Add(
-                self._weights[i]-self._weights[i+1] >= self.margin)
-
-        if self.pattern == Pattern.UNIFORM:
-            self._solver.Add(0.5 * self._weights[0] - self._weights[-1] <= 0)
-        elif self.pattern == Pattern.MODAL:
-            self._solver.Add(-0.5 * self._weights[0] + self._weights[-1] <= 0)
-
-        diffs = (
-                self.consequences
-                - self.consequences[self.selected_alternative])
-        for diff in diffs:
-            self._solver.Add(
-                sum(d*w for d, w in zip(diff, self._weights)) <= 0)
-
-        selected_cons = self.consequences[self.selected_alternative]
+                self._weights[weight_idx] - self._weights[weight_idx + 1] >= margin
+            )
+        if pattern == Pattern.UNIFORM:
+            self._solver.Add(0.5 * self._weights[0] <= self._weights[-1])
+        else:
+            self._solver.Add(0.5 * self._weights[0] >= self._weights[-1])
+        for alternative_idx, alternative in enumerate(consequences):
+            if alternative_idx == selected_alternative:
+                continue
+            constraint = self._solver.RowConstraint(-self._solver.infinity(), 0.0, "")
+            for weight, coefficient in zip(
+                self._weights, alternative - consequences[selected_alternative]
+            ):
+                constraint.SetCoefficient(weight, float(coefficient))
         self._solver.Maximize(
-            sum(c*w for c, w in zip(selected_cons, self._weights)))
+            sum(
+                float(coefficient) * weight
+                for coefficient, weight in zip(
+                    consequences[selected_alternative], self._weights
+                )
+            )
+        )
 
     def add_constraint(
-            self, j: int, h: int, a_j: float, a_h: float, b_jh: float):
-        """
-        Add a constraints of the type a[j]*w[j]+a[h]*w[h] <= b[j, h]
+        self, j: int, h: int, a_j: float, a_h: float, b_jh: float
+    ) -> pywraplp.Constraint:
+        """Add a_j * w[j] + a_h * w[h] <= b_jh and invalidate affected state.
 
         Parameters
         ----------
-        j : int
-            Index of the first weight.
-        h : int
-            Index of the second weight.
-        a_j : float
-            First weight parameter.
-        a_h : float
-            Second weight parameter.
+        j, h : int
+            Distinct weight indices.
+        a_j, a_h : float
+            Corresponding coefficients.
         b_jh : float
-            Constant component.
-        """
-        self._solver.Add(self._weights[j]*a_j + self._weights[h]*a_h <= b_jh)
-        self.is_solved = False
-
-    def solve(self):
-        """
-        Solve the optimization problem.
-        """
-        self.is_optimal = self._solver.Solve() == pywraplp.Solver.OPTIMAL
-        self.is_solved = True
-
-    @property
-    def weights(self) -> npt.NDArray[np.float64] | None:
-        """
-        Weight vector making the selected alternative the best one.
-        Returns None if the problem has not been solved yet or no weight
-        vector can make the selected alternative the best one.
+            Closed upper bound.
 
         Returns
         -------
-        npt.NDArray[np.float64] | None
-            Weight vector making the selected alternative the best one.
-        """
-        if self.is_optimal and self.is_solved:
-            return np.array([w.solution_value() for w in self._weights])
-        return None
+        ortools.linear_solver.pywraplp.Constraint
+            Added row, which the engine can disable if an answer is rejected.
 
-    def print_problem(self):
+        Notes
+        -----
+        A cached optimum satisfying the row remains optimal for the unchanged
+        objective. Otherwise call solve() before reading the supporting weights.
         """
-        Print the optimization problem's objective function and constraints.
+        constraint = self._solver.RowConstraint(-self._solver.infinity(), b_jh, "")
+        constraint.SetCoefficient(self._weights[j], a_j)
+        constraint.SetCoefficient(self._weights[h], a_h)
+        self.is_solved = (
+            self._witness is not None
+            and a_j * self._witness[j] + a_h * self._witness[h] <= b_jh
+        )
+        if not self.is_solved:
+            self._witness = None
+        return constraint
+
+    def solve(self, costs: CostRecord | None = None) -> None:
+        """Update feasibility and the supporting vector, reusing valid optima.
+
+        Parameters
+        ----------
+        costs : CostRecord or None, optional
+            Increment its LP count only when the native solver is called.
+
+        Raises
+        ------
+        RuntimeError
+            The LP reports a status other than optimal or infeasible.
         """
-        print(self._solver.ExportModelAsLpFormat(False))
+        if self.is_solved:
+            return
+        if costs is not None:
+            costs.lp_solves += 1
+        status = self._solver.Solve()
+        if status not in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.INFEASIBLE):
+            raise RuntimeError(f"Candidate LP failed with status {status}.")
+        self.is_optimal = status == pywraplp.Solver.OPTIMAL
+        self._witness = (
+            np.fromiter(
+                (weight.solution_value() for weight in self._weights),
+                dtype=np.float64,
+                count=len(self._weights),
+            )
+            if self.is_optimal
+            else None
+        )
+        self.is_solved = True
+
+    @property
+    def weights(self) -> np.ndarray[tuple[int], np.dtype[np.float64]] | None:
+        """Return a copy of the current supporting vector, or None if unavailable.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            Normalized weights certifying candidate optimality. Mutating the
+            returned array does not alter the cached LP certificate.
+        """
+        return self._witness.copy() if self.is_solved and self.is_optimal else None
 
 
 class FITradeoff:
-    """
-    Elicitation method that, given a set of alternatives, asks a Decision Maker
-    (DM) questions to identify the best one.
-
-    One alternative (i) is the best one if, given its consequences C[i, :] and
-    the DM weight vector (w):
-
-    C[i, :] @ w >= C[k, :] @ w for every other alternative k
-
-    The questions asked of the DM compare hypothetical alternatives but can be
-    rewritten ad questions about the weight vector. They generate linear
-    constraints that reduce the space of feasible weight vectors.
-
-    Initial assumptions:
-
-    - The weights are ordered.
-    - It is known if all the weights are similar (uniform pattern), or the
-      first weights are way larger than the last ones (modal pattern).
-
-    Reference:
-
-    https://www.sciencedirect.com/science/article/pii/S0377221715008140
+    """Run the original FITradeoff elicitation engine without input or output.
 
     Parameters
     ----------
-    consequences : npt.NDArray[np.float64]
-        Matrix of consequences.
-    weights : npt.NDArray[np.float64]
-        Weight vector.
-    margin : float
-        Minimum weight and minimum difference between weights.
-    verbose : bool
-        Should it print messages and graphs for each question asked.
+    consequences : numpy.ndarray
+        Fixed v_j(x_ij), shaped (alternatives, criteria). Higher values are
+        preferred; worst and best reference levels have values 0 and 1.
+        Nonlinear criterion functions are supported through evaluated values.
+    pattern : Pattern
+        Known uniform/modal prior, established before intercriterion
+        elicitation. Columns must already follow descending swing-weight order.
+    margin : float, optional
+        Minimum weight and minimum adjacent weight difference. This is not
+        a minimum utility difference for answers or candidate optimality.
+    measure_costs : bool, optional
+        Enable all timing and operation counts; disabled by default.
 
     Attributes
     ----------
-    consequences : npt.NDArray[np.float64]
-        Matrix of consequences.
-    weights : npt.NDArray[np.float64]
-        Weight vector.
     pattern : Pattern
-        Pattern type.
-    steps: int
-        Number of optimization steps that took place.
-    problems : Dict[int, AlternativeEvaluator]
-        Optimization problems, one for each potentially optimal alternative.
-    lower_ratio_bounds : npt.NDArray[np.float64]
-        Lower bounds for the ratio between subsequent weights.
-    upper_ratio_bounds : npt.NDArray[np.float64]
-        Upper bounds for the ratio between subsequent weights.
+        Uniform if the last reference weight is at least half the first;
+        modal otherwise. Both LP prior bounds are closed.
+    steps : int
+        Number of completed questions.
+    winner : int or None
+        Sole remaining candidate's index, or None while unresolved.
+    problems : dict[int, AlternativeEvaluator]
+        Supporting LPs for the surviving potentially optimal alternatives.
+    lower_ratio_bounds, upper_ratio_bounds : numpy.ndarray
+        Current bounds on w[j + 1] / w[j].
+    constraint_list : list[numpy.ndarray]
+        Answer rows satisfying row @ w <= 0, in question order.
+    costs : SolverCosts or None
+        Initialization, per-question and total measurements, if enabled.
 
     Raises
     ------
     ValueError
-        Exception raised if the weight vector is not sorted in descending
-        order.
+        The initial weight constraints admit no candidate.
+
+    Notes
+    -----
+    Call next_question() and supply its answer through answer(). The same
+    engine supports real decisions and simulations; no reference solution is
+    supplied to it. Value-function construction, simulation, budgets and plots
+    belong to callers. Answers and candidate optimality allow equality, so
+    boundary ties can prevent a unique remaining candidate.
     """
+
     def __init__(
-            self, consequences: npt.NDArray[np.float64],
-            weights: npt.NDArray[np.float64], margin: float = 1e-6,
-            verbose: bool = False):
+        self,
+        consequences: np.ndarray[tuple[int, int], np.dtype[np.float64]],
+        pattern: Pattern,
+        margin: float = 1e-6,
+        *,
+        measure_costs: bool = False,
+    ) -> None:
+        self.costs = SolverCosts() if measure_costs else None
+        self._current_cost = (
+            self.costs.initialization if self.costs is not None else None
+        )
+        if self.costs is not None:
+            start_elapsed = perf_counter()
+            start_cpu = process_time()
         self.consequences = consequences
-        self._margin = margin
-        self._verbose = verbose
+        if not isinstance(pattern, Pattern):
+            raise TypeError(
+                "Supply a Pattern to the engine; reference weights belong to run_simulation()."
+            )
+        self.margin = margin
+        self.pattern = pattern
         self.steps = 0
-        self.weights = weights
-        if np.any(self.weights[:-1]-self.weights[1:] < self._margin):
-            raise ValueError(
-                f"The weight vector must be sorted in descending order with "
-                f"at least a difference of _margin ({self._margin}) between "
-                f"weights.")
-        if self.weights[-1] < self._margin:
-            raise ValueError(
-                f"The smallest weight must be at least equal to the _margin "
-                f"({self._margin}).")
-
-        if self.weights[-1] >= 0.5 * self.weights[0]:
-            self.pattern = Pattern.UNIFORM
-        else:
-            self.pattern = Pattern.MODAL
-        n_consequences = consequences.shape[0]
+        self._pending_question = None
+        self._question_cost = None
         self.problems = {}
-        for i in range(n_consequences):
-            self.problems[i] = AlternativeEvaluator(
-                consequences=self.consequences, pattern=self.pattern,
-                selected_alternative=i, margin=margin)
-
-        n_weights = self.consequences.shape[1]
-        self.lower_ratio_bounds = np.zeros(n_weights-1)
-        self.upper_ratio_bounds = np.ones(n_weights-1)
+        for alternative_idx in range(consequences.shape[0]):
+            problem = AlternativeEvaluator(
+                consequences, self.pattern, alternative_idx, margin
+            )
+            problem.solve(self._current_cost)
+            if problem.is_optimal:
+                self.problems[alternative_idx] = problem
+        self.lower_ratio_bounds = np.zeros(consequences.shape[1] - 1)
+        self.upper_ratio_bounds = np.ones(consequences.shape[1] - 1)
         self.constraint_list = []
+        if not self.problems:
+            raise ValueError("The initial weight constraints are infeasible.")
+        self.winner = next(iter(self.problems)) if len(self.problems) == 1 else None
+        if self.costs is not None:
+            self.costs.initialization.elapsed_seconds = perf_counter() - start_elapsed
+            self.costs.initialization.cpu_seconds = process_time() - start_cpu
+        self._current_cost = None
 
-        for idx in list(self.problems):
-            self.problems[idx].solve()
-            if not self.problems[idx].is_optimal:
-                del self.problems[idx]
+    def solve(
+        self, respond: Callable[[TradeoffQuestion], bool], max_questions: int
+    ) -> int:
+        """Run elicitation using a caller-supplied source of answers.
 
-    def step(self):
-        """
-        Ask the DM a question and reduce the set of potentially optimal
-        alternatives.
+        Parameters
+        ----------
+        respond : callable
+            Receives a TradeoffQuestion and returns whether its first profile
+            is at least as good as the second. The caller may use a reference
+            solution, a decision maker, or another application for the answer.
+        max_questions : int
+            Nonnegative number of additional accepted answers allowed.
+
+        Returns
+        -------
+        int
+            Sole remaining candidate, including zero-question completion.
 
         Raises
         ------
-        BestAlternativeFound
-            Exception raised if the best alternative has already been found.
+        QuestionBudgetExceeded
+            Multiple candidates remain after the budget. State is retained.
+
+        Notes
+        -----
+        Responding is outside the measured engine operations, so user waiting
+        is excluded. Asynchronous applications use next_question()/answer()
+        directly instead of blocking inside this convenience loop.
         """
-        if len(self.problems) == 1:
-            raise BestAlternativeFound(
-                f"The best alternative "
-                f"{self.active_alternatives()[0]} "
-                f"has already been found")
+        if self.winner is not None:
+            return self.winner
+        for _ in range(max_questions):
+            winner = self.answer(respond(self.next_question()))
+            if winner is not None:
+                return winner
+        raise QuestionBudgetExceeded(
+            f"No unique winner after {max_questions} additional questions; "
+            f"{len(self.problems)} alternatives remain."
+        )
 
-        if self._verbose:
-            print(f"Step: {self.steps}")
-            print(
-                f"Potentially optimal alternatives: "
-                f"{self.active_alternatives()}")
-            print("")
+    def next_question(self) -> TradeoffQuestion:
+        """Generate a question, or return the question awaiting an answer.
 
-        i, ki = self._select_question()
-        a_j, a_h = self._ask_question(i, ki)
+        Returns
+        -------
+        TradeoffQuestion
+            Two hypothetical profiles in marginal-value coordinates. Call
+            only while winner is None. Repeated calls before answer() reuse
+            the pending question without sampling, fitting or advancing RNGs.
 
-        for idx in list(self.problems):
-            problem = self.problems[idx]
-            problem.add_constraint(i, i+1, a_j, a_h, 0.0)
-            problem.solve()
-            if not problem.is_optimal:
-                del self.problems[idx]
+        Notes
+        -----
+        Timing excludes time spent waiting for the caller's answer. A failed
+        generation attempt retains its measurements when costs are enabled.
+        """
+        if self._pending_question is not None:
+            return self._pending_question
+        if self.costs is not None:
+            self._current_cost = CostRecord()
+            self._question_cost = self._current_cost
+            self.costs.questions.append(self._current_cost)
+            start_elapsed = perf_counter()
+            start_cpu = process_time()
+        try:
+            self._pending_question = TradeoffQuestion(*self._select_question())
+        finally:
+            if self._current_cost is not None:
+                self._current_cost.elapsed_seconds = perf_counter() - start_elapsed
+                self._current_cost.cpu_seconds = process_time() - start_cpu
+                self._current_cost = None
+        return self._pending_question
 
-        n_weights = self.consequences.shape[1]
-        row = np.zeros(n_weights)
-        row[i] = a_j
-        row[i+1] = a_h
-        self.constraint_list.append(row)
+    def answer(self, prefer_first: bool) -> int | None:
+        """Apply a closed preference to the pending question.
 
-        self.steps += 1
+        Parameters
+        ----------
+        prefer_first : bool
+            True means the first hypothetical profile is at least as good
+            as the second; False gives the reverse closed comparison.
+
+        Returns
+        -------
+        int or None
+            Sole remaining candidate after this answer, or None if unresolved.
+
+        Raises
+        ------
+        InconsistentAnswer
+            No candidate remains feasible. The answer is rejected and previous
+            constraints, candidates and pending question are retained.
+
+        Notes
+        -----
+        Call after next_question(). The question count increases only after
+        an accepted answer. Failed answer attempts retain their costs but do
+        not alter the previously accepted preference information.
+        """
+        question = self._pending_question
+        weight_idx, ratio = question.criterion_idx, question.ratio
+        first_coefficient, second_coefficient = (
+            (-ratio, 1.0) if prefer_first else (ratio, -1.0)
+        )
+        if self.costs is not None:
+            self._current_cost = self._question_cost
+            start_elapsed = perf_counter()
+            start_cpu = process_time()
+        staged = []
+        try:
+            try:
+                for problem in self.problems.values():
+                    previous = problem._witness, problem.is_solved, problem.is_optimal
+                    constraint = problem.add_constraint(
+                        weight_idx,
+                        weight_idx + 1,
+                        first_coefficient,
+                        second_coefficient,
+                        0.0,
+                    )
+                    staged.append((problem, constraint, previous))
+                    problem.solve(self._current_cost)
+                if not any(problem.is_optimal for problem in self.problems.values()):
+                    raise InconsistentAnswer(
+                        "This answer contradicts the accepted preference information."
+                    )
+            except Exception:
+                for problem, constraint, previous in staged:
+                    constraint.SetBounds(
+                        -problem._solver.infinity(), problem._solver.infinity()
+                    )
+                    problem._witness, problem.is_solved, problem.is_optimal = previous
+                raise
+            self.problems = {
+                candidate: problem
+                for candidate, problem in self.problems.items()
+                if problem.is_optimal
+            }
+            if prefer_first:
+                self.upper_ratio_bounds[weight_idx] = ratio
+            else:
+                self.lower_ratio_bounds[weight_idx] = ratio
+            row = np.zeros(self.consequences.shape[1])
+            row[weight_idx : weight_idx + 2] = first_coefficient, second_coefficient
+            self.constraint_list.append(row)
+            self.steps += 1
+            self._pending_question = None
+            self.winner = next(iter(self.problems)) if len(self.problems) == 1 else None
+            if self._current_cost is not None:
+                self._current_cost.questions += 1
+        finally:
+            if self._current_cost is not None:
+                self._current_cost.elapsed_seconds += perf_counter() - start_elapsed
+                self._current_cost.cpu_seconds += process_time() - start_cpu
+                self._current_cost = None
+        return self.winner
 
     @property
-    def constraint_matrix(self) -> npt.NDArray[np.float64]:
-        """
-        Return all DM constraints as a matrix A where A @ w <= 0.
+    def constraint_matrix(self) -> np.ndarray[tuple[int, int], np.dtype[np.float64]]:
+        """Return all answer rows as a newly allocated matrix.
 
         Returns
         -------
-        npt.NDArray[np.float64]
-            Constraint matrix.
+        numpy.ndarray
+            Shape (steps, criteria), satisfying matrix @ w <= 0. With no
+            answers the result has zero rows and the original criterion count.
         """
-        if not self.constraint_list:
-            return np.empty((0, self.consequences.shape[1]))
-        return np.array(self.constraint_list)
+        return (
+            np.array(self.constraint_list)
+            if self.constraint_list
+            else np.empty((0, self.consequences.shape[1]))
+        )
 
-    def active_alternatives(self) -> npt.NDArray[np.int64]:
-        """
-        Return the indexes of the potentially optimal alternatives.
+    def active_alternatives(self) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+        """Return surviving candidate indices in original alternative order.
 
         Returns
         -------
-        npt.NDArray[np.int64]
-            Indexes of the potentially optimal alternatives.
+        numpy.ndarray
+            Candidates certified by LP, including alternatives that can tie.
         """
-        return np.array(list(self.problems.keys()))
+        return np.fromiter(self.problems, dtype=np.int64, count=len(self.problems))
 
     def _select_question(self) -> tuple[int, float]:
-        lb = self.lower_ratio_bounds
-        ub = self.upper_ratio_bounds
-        i = None
+        """Choose the original uniform/modal adjacent-ratio search question."""
+        lower = self.lower_ratio_bounds
+        upper = self.upper_ratio_bounds
+        selected_idx = None
         if self.pattern == Pattern.UNIFORM:
-            fresh_mask = (ub == 1.0) & (lb == 0.0)
-            if fresh_mask.any():
-                i = np.where(fresh_mask)[0][0]
-                ki = 0.75
-
-            halfway = (len(ub)+1) // 2
-            mid_mask = (ub[:halfway] == 1.0) & (lb[:halfway] == 0.75)
-            if mid_mask.any():
-                i = np.where(mid_mask)[0][0]
-                ki = 0.875
-
-        if i is None:
-            i = np.argmax(ub - lb)
-            ki = (ub[i]+lb[i]) / 2
-
-        return int(i), float(ki)
-
-    def _ask_question(self, i, ki) -> tuple[float, float]:
-        is_below = (ki*self.weights[i]) >= self.weights[i+1]
-        if is_below:
-            # ki*w[i] >= w[i+1]
-            self.upper_ratio_bounds[i] = ki
-            a_j = - ki
-            a_h = 1.0
-        else:
-            # ki*w[i] <= w[i+1]
-            self.lower_ratio_bounds[i] = ki
-            a_j = ki
-            a_h = - 1.0
-
-        return float(a_j), float(a_h)
+            fresh = (upper == 1.0) & (lower == 0.0)
+            if fresh.any():
+                selected_idx = int(fresh.argmax())
+                ratio = 0.75
+            halfway = (len(upper) + 1) // 2
+            refined = (upper[:halfway] == 1.0) & (lower[:halfway] == 0.75)
+            if refined.any():
+                selected_idx = int(refined.argmax())
+                ratio = 0.875
+        if selected_idx is None:
+            selected_idx = int((upper - lower).argmax())
+            ratio = 0.5 * (upper[selected_idx] + lower[selected_idx])
+        return selected_idx, float(ratio)

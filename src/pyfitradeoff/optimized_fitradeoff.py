@@ -1,408 +1,436 @@
 from enum import Enum, auto
-import hopsy
+from time import perf_counter, process_time
+from typing import Literal
+
 import numpy as np
-from numpy import typing as npt
-from matplotlib import pyplot as plt
 from ortools.linear_solver import pywraplp
-import scipy as sp
 from sklearn.linear_model import LogisticRegression
+
+from ._sampling import sample_weights, simplex_coordinates
+from .costs import CostRecord
 from .original_fitradeoff import FITradeoff, Pattern
-
-
-class _FullRecallClassifier:
-    def __init__(self):
-        self._epsilon = 1e-6
-        self.coef_ = np.full((1, 2), np.nan)
-
-    def fit(self, X: npt.NDArray[np.float64], y: npt.NDArray[np.bool_]):
-        if (X[:, 0] == 0).any():
-            raise ValueError(
-                "Classification impossible: w_i contains zero values.")
-
-        X_true = X[y]
-        all_slopes = X_true[:, 1] / X_true[:, 0]
-        candidate_slopes = np.array([
-            np.min(all_slopes) - self._epsilon,
-            np.max(all_slopes) + self._epsilon])
-        candidate_coef = np.stack([-candidate_slopes, np.ones(2)], axis=0)
-        candidate_coef[:, 1] *= -1
-
-        predictions = (X @ candidate_coef) >= 0
-        accuracies = np.mean(predictions == y[:, None], axis=0)
-        self.coef_ = candidate_coef[:, np.argmax(accuracies)][np.newaxis, :]
-
-        return self
-
-    def predict(self, X: npt.NDArray[np.float64]) -> npt.NDArray[np.bool_]:
-        return (X @ self.coef_[0]) >= 0
+from .questions import BoundaryDiagnostics
 
 
 class _RatioFinder:
+    """Reuse one Charnes-Cooper LP for a candidate's adjacent ratio extrema.
+
+    The variables satisfy w = y / t and sum(y) = t. Each solve normalizes
+    y[weight_idx] to one, so its objective is y[weight_idx + 1]. Candidate
+    optimality and all current ratio bounds are enforced simultaneously.
+    """
+
     def __init__(
-            self, consequences: npt.NDArray[np.float64], pattern: Pattern,
-            lower_ratios: npt.NDArray[np.float64],
-            upper_ratios: npt.NDArray[np.float64],
-            selected_alternative: int, i: int, margin: float = 1e-6):
+        self,
+        consequences: np.ndarray[tuple[int, int], np.dtype[np.float64]],
+        pattern: Pattern,
+        lower_ratios: np.ndarray[tuple[int], np.dtype[np.float64]],
+        upper_ratios: np.ndarray[tuple[int], np.dtype[np.float64]],
+        selected_alternative: int,
+        margin: float,
+        costs: CostRecord | None,
+    ) -> None:
+        self._costs = costs
         self._solver = pywraplp.Solver.CreateSolver("GLOP")
         n_weights = consequences.shape[1]
-
-        self._y = [
-            self._solver.NumVar(0, self._solver.infinity(), f"y[{j}]")
-            for j in range(n_weights)]
-        self._t = self._solver.NumVar(0, self._solver.infinity(), "t")
-
-        self._solver.Add(sum(self._y) == self._t)
-
-        for j in range(n_weights):
-            self._solver.Add(self._y[j] >= margin * self._t)
-
-        for j in range(n_weights-1):
-            self._solver.Add(
-                self._y[j] - self._y[j+1] >= margin * self._t)
-            self._solver.Add(self._y[j+1] >= lower_ratios[j] * self._y[j])
-            self._solver.Add(self._y[j+1] <= upper_ratios[j] * self._y[j])
-
+        self._weights = [
+            self._solver.NumVar(0.0, self._solver.infinity(), "")
+            for _ in range(n_weights)
+        ]
+        self._scale = self._solver.NumVar(0.0, self._solver.infinity(), "")
+        self._solver.Add(sum(self._weights) == self._scale)
+        for weight_idx, weight in enumerate(self._weights):
+            self._solver.Add(weight >= margin * self._scale)
+            if weight_idx + 1 < n_weights:
+                next_weight = self._weights[weight_idx + 1]
+                self._solver.Add(weight - next_weight >= margin * self._scale)
+                self._solver.Add(
+                    next_weight >= float(lower_ratios[weight_idx]) * weight
+                )
+                self._solver.Add(
+                    next_weight <= float(upper_ratios[weight_idx]) * weight
+                )
         if pattern == Pattern.UNIFORM:
-            self._solver.Add(0.5*self._y[0] - self._y[-1] <= 0)
-        elif pattern == Pattern.MODAL:
-            self._solver.Add(-0.5*self._y[0] + self._y[-1] <= 0)
-
-        diffs = consequences[selected_alternative] - consequences
-        for diff in diffs:
-            self._solver.Add(
-                sum(d * y_j for d, y_j in zip(diff, self._y)) >= 0)
-
-        self._solver.Add(self._y[i] == 1.0)
-
+            self._solver.Add(0.5 * self._weights[0] <= self._weights[-1])
+        else:
+            self._solver.Add(0.5 * self._weights[0] >= self._weights[-1])
+        for alternative_idx, alternative in enumerate(consequences):
+            if alternative_idx == selected_alternative:
+                continue
+            constraint = self._solver.RowConstraint(-self._solver.infinity(), 0.0, "")
+            for weight, coefficient in zip(
+                self._weights, alternative - consequences[selected_alternative]
+            ):
+                constraint.SetCoefficient(weight, float(coefficient))
+        self._normalization = self._solver.RowConstraint(1.0, 1.0, "")
+        self._previous_idx = None
         self._objective = self._solver.Objective()
-        self._objective.SetCoefficient(self._y[i+1], 1.0)
 
-    def solve(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-        self._objective.SetMinimization()
-        status = self._solver.Solve()
-        if status != pywraplp.Solver.OPTIMAL:
-            raise ValueError(
-                f"The optimization problem is infeasible, cannot find "
-                f"additional weights.")
-        t_min = self._t.solution_value()
-        weights_min = np.array([y_j.solution_value()/t_min for y_j in self._y])
+    def solve(
+        self,
+        weight_idx: int,
+    ) -> tuple[
+        np.ndarray[tuple[int], np.dtype[np.float64]],
+        np.ndarray[tuple[int], np.dtype[np.float64]],
+    ]:
+        """Return candidate-supporting weights at both extrema of one ratio.
 
-        self._objective.SetMaximization()
-        self._solver.Solve()
-        t_max = self._t.solution_value()
-        weights_max = np.array([y_j.solution_value()/t_max for y_j in self._y])
+        Parameters
+        ----------
+        weight_idx : int
+            Numerator is w[weight_idx + 1], denominator is w[weight_idx].
 
-        return weights_min, weights_max
+        Returns
+        -------
+        tuple[numpy.ndarray, numpy.ndarray]
+            Minimizing and maximizing normalized weight vectors. The LP is
+            retained for the next adjacent pair, including its simplex basis.
+
+        Raises
+        ------
+        ValueError
+            Either extremum cannot be certified optimal by the LP solver.
+        """
+        if self._previous_idx is not None:
+            self._normalization.SetCoefficient(self._weights[self._previous_idx], 0.0)
+        self._normalization.SetCoefficient(self._weights[weight_idx], 1.0)
+        self._previous_idx = weight_idx
+        self._objective.Clear()
+        self._objective.SetCoefficient(self._weights[weight_idx + 1], 1.0)
+        extrema = []
+        for maximize in (False, True):
+            self._objective.SetOptimizationDirection(maximize)
+            if self._costs is not None:
+                self._costs.lp_solves += 1
+            status = self._solver.Solve()
+            if status != pywraplp.Solver.OPTIMAL:
+                raise ValueError(f"Ratio extremum LP failed with status {status}.")
+            scale = self._scale.solution_value()
+            extrema.append(
+                np.array([weight.solution_value() / scale for weight in self._weights])
+            )
+        return extrema[0], extrema[1]
 
 
 class Method(Enum):
-    """
-    Method used in the Optimized FITradeoff.
-    """
+    """Question-selection rules for optimized FITradeoff."""
+
     LR = auto()
     FR = auto()
 
 
 class OptFITradeoff(FITradeoff):
-    """
-    Elicitation method that, given a set of alternatives, uses machine learning
-    methods to ask a Decision Maker (DM) questions to identify the best one.
+    """Generate FITradeoff questions from learned boundaries in weight space.
 
     Parameters
     ----------
-    consequences : npt.NDArray[np.float64]
-        Matrix of consequences.
-    weights : npt.NDArray[np.float64]
-        Weight vector.
-    margin : float
-        Minimum weight and minimum difference between weights.
-    prune_threshold : float
-        Minimum specificity required to use the full recall method instead of
-        the logistic regression.
-    verbose : bool
-        Should it print messages and graphs for each question asked.
-    plot : bool
-        Should it plot the simulated weights and the proposed separation line
-        for each question.
+    consequences : numpy.ndarray
+        Fixed marginal values v_j(x_ij), shaped (alternatives, criteria).
+        Higher values are preferred, with worst and best anchors at 0 and 1.
+        Columns must follow the supplied descending weight order.
+    pattern : Pattern
+        Known uniform/modal prior. Criteria are already in descending
+        swing-weight order. No reference solution is supplied to the engine.
+    method : str or Method, optional
+        LR maximizes balanced accuracy. FR first selects the full-recall
+        boundary with greatest specificity and uses LR when its specificity
+        does not exceed prune_threshold.
+    margin : float, optional
+        Minimum weight and adjacent weight gap. Answers and candidate
+        optimality use closed inequalities without a utility-gap margin.
+    prune_threshold : float, optional
+        Specificity must exceed this value to use the full-recall boundary.
+    seed : int, optional
+        Seed for a persistent MCMC generator, including resumed solve calls.
+    n_samples : int, optional
+        Retained weights per question. Thinning is 10.
+    measure_costs : bool, optional
+        Collect all timing and operation counts, including initialization.
+    target_rule : {"least", "random", "most"}, optional
+        Target the least-frequent, uniformly random, or most-frequent eligible
+        possible winner. A target winning every sampled vector is ineligible
+        for this question because it leaves no negative training class. Random
+        targeting uses a separate generator derived from seed, leaving the MCMC
+        stream independent of target draws.
+        Frequency ties retain the first candidate in original alternative order.
+    record_diagnostics : bool, optional
+        Retain numeric samples and boundary scores for an external viewer.
+        Disabled by default. This does not fit otherwise unnecessary models.
 
     Attributes
     ----------
-    consequences : npt.NDArray[np.float64]
-        Matrix of consequences.
-    weights : npt.NDArray[np.float64]
-        Weight vector.
-    pattern : Pattern
-        Pattern type.
-    steps: int
-        Number of optimization steps that took place.
-    problems : Dict[int, AlternativeEvaluator]
-        Optimization problems, one for each potentially optimal alternative.
-    lower_ratio_bounds : npt.NDArray[np.float64]
-        Lower bounds for the ratio between subsequent weights.
-    upper_ratio_bounds : npt.NDArray[np.float64]
-        Upper bounds for the ratio between subsequent weights.
+    method : Method
+        Selected question-selection rule.
+    seed : int
+        Initial sampler seed.
+    n_samples : int
+        Retained samples per question.
+    diagnostics : BoundaryDiagnostics or None
+        Current question's numeric diagnostics, when recording is enabled.
 
-    Raises
-    ------
-    ValueError
-        Exception raised if the weight vector is not sorted in descending
-        order.
+    Notes
+    -----
+    Sampling identifies a surviving candidate using target_rule. The default
+    selects the least-frequently optimal candidate.
+    A supporting LP vector and adjacent-ratio extrema are added to represent
+    its region before classification. If an extremum LP fails, available
+    supporting vectors are retained and LR supplies the fallback question.
+    Targets winning every sampled vector are excluded from that question's
+    target selection, under every rule. They remain possible winners in the
+    decision problem. Targets with zero sampled wins remain eligible because
+    their supporting LP vectors provide positive training examples.
+    Candidate certification, answers, budgets and costs follow FITradeoff.
     """
+
     def __init__(
-            self, consequences: npt.NDArray[np.float64],
-            weights: npt.NDArray[np.float64], method: str | Method = Method.LR,
-            margin: float = 1e-6, prune_threshold: float = 0.20,
-            verbose: bool = False, plot: bool = False):
-        super().__init__(consequences=consequences, weights=weights,
-                         margin=margin, verbose=verbose)
+        self,
+        consequences: np.ndarray[tuple[int, int], np.dtype[np.float64]],
+        pattern: Pattern,
+        method: str | Method = Method.LR,
+        margin: float = 1e-6,
+        prune_threshold: float = 0.20,
+        *,
+        seed: int = 42,
+        n_samples: int = 100_000,
+        measure_costs: bool = False,
+        record_diagnostics: bool = False,
+        target_rule: Literal["least", "random", "most"] = "least",
+    ) -> None:
+        import hopsy
+
+        if measure_costs:
+            start_elapsed = perf_counter()
+            start_cpu = process_time()
+        super().__init__(consequences, pattern, margin, measure_costs=measure_costs)
+        try:
+            self.method = Method[method.upper()] if isinstance(method, str) else method
+        except KeyError:
+            raise ValueError("Method must be LR or FR.") from None
+        if self.method not in (Method.LR, Method.FR):
+            raise ValueError("Method must be LR or FR.")
+        if target_rule not in ("least", "random", "most"):
+            raise ValueError("Target rule must be least, random or most.")
+        self.target_rule = target_rule
+        self._target_rng = (
+            np.random.default_rng(np.random.SeedSequence([seed, 1]))
+            if target_rule == "random"
+            else None
+        )
         self._prune_threshold = prune_threshold
-        if isinstance(method, str):
-            try:
-                self.method = Method[method.upper()]
-            except KeyError:
-                raise ValueError(
-                    f"Method must be 'LR' or 'FR', not '{method}'")
-        elif isinstance(method, Method):
-            self.method = method
-        else:
-            raise TypeError(
-                f"method must be a string or Method Enum, not {type(method)}")
-        self._plot = plot
-        self._rng = hopsy.RandomNumberGenerator(seed=42)
-        self._n_samples = 100_000
-        self._last_question = None
-
+        self._record_diagnostics = record_diagnostics
+        self.diagnostics = None
+        self.seed = seed
+        self.n_samples = n_samples
+        self._rng = hopsy.RandomNumberGenerator(seed=seed)
         n_weights = consequences.shape[1]
-        self._A_eq = np.ones((1, n_weights), dtype=np.float64)
-        self._b_eq = np.array([1.0], dtype=np.float64)
-
-        A_blocks = []
-        b_blocks = []
-
-        A_order = np.zeros((n_weights-1, n_weights), dtype=np.float64)
-        for i in range(n_weights-1):
-            A_order[i, i] = - 1.0
-            A_order[i, i+1] = 1.0
-        A_blocks.append(A_order)
-        b_blocks.append(np.full(n_weights - 1, -self._margin, dtype=np.float64))
-
-        A_pattern = np.zeros((1, n_weights), dtype=np.float64)
-        if self.pattern == Pattern.UNIFORM:
-            A_pattern[0, 0] = 0.5
-            A_pattern[0, -1] = - 1.0
-        else:
-            A_pattern[0, 0] = - 0.5
-            A_pattern[0, -1] = 1.0
-        A_blocks.append(A_pattern)
-        b_blocks.append(np.zeros(1, dtype=np.float64))
-
-        A_blocks.append(np.eye(n_weights, dtype=np.float64))
-        b_blocks.append(np.ones(n_weights, dtype=np.float64))
-
-        A_blocks.append(-np.eye(n_weights, dtype=np.float64))
-        b_blocks.append(np.full(n_weights, -self._margin, dtype=np.float64))
-
-        self._A_base = np.vstack(A_blocks)
-        self._b_base = np.concatenate(b_blocks)
-
-        n_alternatives = consequences.shape[0]
-        self._A_extra = []
-        self._b_extra = np.zeros(n_alternatives, dtype=np.float64)
-        for i in range(n_alternatives):
-            self._A_extra.append(consequences - consequences[i])
+        ordering = np.eye(n_weights, k=1)[:-1] - np.eye(n_weights)[:-1]
+        pattern = np.zeros((1, n_weights))
+        pattern[0, 0] = 0.5
+        pattern[0, -1] -= 1.0
+        if self.pattern == Pattern.MODAL:
+            pattern *= -1.0
+        self._sampling_coefficients = np.vstack(
+            (ordering, pattern, np.eye(n_weights), -np.eye(n_weights))
+        )
+        self._sampling_bounds = np.concatenate(
+            (
+                np.full(n_weights - 1, -margin),
+                np.zeros(1),
+                np.ones(n_weights),
+                np.full(n_weights, -margin),
+            )
+        )
+        self._sampling_transformation, self._sampling_shift = simplex_coordinates(
+            n_weights
+        )
+        self._sampling_bounds -= self._sampling_coefficients @ self._sampling_shift
+        self._sampling_coefficients = (
+            self._sampling_coefficients @ self._sampling_transformation
+        )
+        if self.costs is not None:
+            self.costs.initialization.elapsed_seconds = perf_counter() - start_elapsed
+            self.costs.initialization.cpu_seconds = process_time() - start_cpu
 
     def _select_question(self) -> tuple[int, float]:
-        simulated_weights, simulated_best = self._simulate_weights(
-            A=self._A_base, b=self._b_base)
+        """Select a learned ratio boundary without using the reference answers.
 
+        Full-recall candidates classify every positive supporting sample
+        correctly. Their accuracy ordering therefore equals their specificity
+        ordering, so only negative exclusions need to be counted. LR fits are
+        unnecessary when the selected FR boundary clears the threshold.
+        """
+        sampled_weights, sampled_best = self._simulate_weights()
         active = self.active_alternatives()
-        counts = np.bincount(simulated_best, minlength=active.max() + 1)
-        least_common_best = active[counts[active].argmin()]
-
-        extra_weights = [self.problems[least_common_best].weights]
-        extra_best = [least_common_best]
-
-        ask_again = False
-        for i in range(self.weights.size-1):
-            finder = _RatioFinder(
-                consequences=self.consequences, pattern=self.pattern,
-                lower_ratios=self.lower_ratio_bounds,
-                upper_ratios=self.upper_ratio_bounds,
-                selected_alternative=least_common_best, i=i,
-                margin=self._margin)
-            try:
-                w_min, w_max = finder.solve()
-
-                extra_weights.extend([w_min, w_max])
-                extra_best.extend([least_common_best, least_common_best])
-            except ValueError:
-                ask_again = True
-
-        simulated_weights = np.vstack((simulated_weights, *extra_weights))
-        simulated_best = np.append(simulated_best, extra_best)
-
-        best_lr_score = - 1.0
-        best_lr_i = 0
-        best_lr_ki = 1.0
-        y = simulated_best == least_common_best
-        model_lr = LogisticRegression(
-            C=np.inf, class_weight="balanced", fit_intercept=False)
-
-        best_fr_specificity = - 1.0
-        best_fr_i = 0
-        best_fr_ki = 1.0
-        if self.method == Method.FR:
-            model_fr = _FullRecallClassifier()
-
-        n_pos = np.sum(y)
-        n_neg = np.sum(~y)
-        for i in range(self.weights.size-1):
-            X = simulated_weights[:, [i, i+1]]
-
-            model_lr.fit(X=X, y=y)
-            a0, a1 = model_lr.coef_[0]
-            if a1 == 0 or a0/a1 >= 0:
-                ki = self.lower_ratio_bounds[i] + self.upper_ratio_bounds[i]
-                ki = ki / 2.0
-                y_pred_lr = X[:, 1] > ki * X[:, 0]
-            else:
-                ki = -a0 / a1
-                y_pred_lr = model_lr.predict(X)
-            tp_b = np.sum(y_pred_lr & y)
-            tn_b = np.sum(~y_pred_lr & ~y)
-            score_lr = 0.5 * (tp_b/n_pos+tn_b/n_neg)
-            if score_lr < 0.5:
-                score_lr = 1.0 - score_lr
-            if score_lr > best_lr_score:
-                best_lr_score = score_lr
-                best_lr_i = i
-                best_lr_ki = ki
-            if i == self._last_question:
-                last_question_ki = ki
-
-            if self.method == Method.FR:
-                model_fr.fit(X=X, y=y)
-                y_pred_fr = model_fr.predict(X)
-                tn_fr = np.sum(~y_pred_fr & ~y)
-                specificity_fr = tn_fr / n_neg
-                if specificity_fr > best_fr_specificity:
-                    a0, a1 = model_fr.coef_[0]
-                    if a1 == 0:
-                        raise ZeroDivisionError(
-                            f"Vertical decision boundary detected for indices "
-                            f"({i}, {i+1}) in FR. The coefficient a1 is zero.")
-                    ki = - a0 / a1
-                    if ki <= 0:
-                        raise ValueError(
-                            f"Invalid decision boundary detected for indices "
-                            f"({i}, {i+1}) in FR. The slope ki must be "
-                            f"positive, but got {ki}.")
-                    best_fr_specificity = specificity_fr
-                    best_fr_i = i
-                    best_fr_ki = ki
-        select_fr = (
-                self.method == Method.FR
-                and best_fr_specificity > self._prune_threshold)
-        if select_fr:
-            best_i = best_fr_i
-            best_ki = best_fr_ki
+        frequencies = np.bincount(sampled_best, minlength=self.consequences.shape[0])
+        eligible = active[frequencies[active] < len(sampled_best)]
+        if self.target_rule == "random":
+            candidate = int(self._target_rng.choice(eligible))
+        elif self.target_rule == "most":
+            candidate = int(eligible[frequencies[eligible].argmax()])
         else:
-            best_i = best_lr_i
-            best_ki = best_lr_ki
-        if ask_again:
-            best_i = self._last_question
-            best_ki = last_question_ki
-
-        if self._plot:
-            self._plot_simulation(
-                X=simulated_weights[:, [best_i, best_i+1]], y=y, i=best_i,
-                ki=best_ki)
-
-        return int(best_i), float(best_ki)
-
-    def _ask_question(self, i: int, ki: float) -> tuple[float, float]:
-        a_j, a_h = super()._ask_question(i, ki)
-        self._last_question = i
-
-        row = np.zeros(self.consequences.shape[1])
-        row[i] = a_j
-        row[i+1] = a_h
-        self._A_base = np.vstack([self._A_base, row])
-        self._b_base = np.append(self._b_base, 0.0)
-
-        return a_j, a_h
+            candidate = int(eligible[frequencies[eligible].argmin()])
+        n_weights = self.consequences.shape[1]
+        supporting_weights = np.empty((1 + 2 * (n_weights - 1), n_weights))
+        supporting_weights[0] = self.problems[candidate].weights
+        n_supporting = 1
+        extrema_failed = False
+        finder = _RatioFinder(
+            self.consequences,
+            self.pattern,
+            self.lower_ratio_bounds,
+            self.upper_ratio_bounds,
+            candidate,
+            self.margin,
+            self._current_cost,
+        )
+        for weight_idx in range(n_weights - 1):
+            try:
+                minimum, maximum = finder.solve(weight_idx)
+            except ValueError:
+                extrema_failed = True
+                continue
+            supporting_weights[n_supporting : n_supporting + 2] = minimum, maximum
+            n_supporting += 2
+        sampled_weights = np.vstack(
+            (sampled_weights, supporting_weights[:n_supporting])
+        )
+        positive = np.concatenate(
+            (sampled_best == candidate, np.ones(n_supporting, dtype=np.bool_))
+        )
+        negative = ~positive
+        n_positive = np.count_nonzero(positive)
+        n_negative = len(positive) - n_positive
+        if self._record_diagnostics:
+            lr_ratios = np.full(n_weights - 1, np.nan)
+            lr_scores = np.full(n_weights - 1, np.nan)
+            fr_ratios = np.full((n_weights - 1, 2), np.nan)
+            fr_scores = np.full((n_weights - 1, 2), np.nan)
+        best_idx = 0
+        best_ratio = 1.0
+        best_specificity = -1.0
+        if self.method == Method.FR and not extrema_failed:
+            ratios = np.empty(len(sampled_weights))
+            for weight_idx in range(n_weights - 1):
+                np.divide(
+                    sampled_weights[:, weight_idx + 1],
+                    sampled_weights[:, weight_idx],
+                    out=ratios,
+                )
+                positive_ratios = ratios[positive]
+                lower = positive_ratios.min() - 1e-6
+                upper = positive_ratios.max() + 1e-6
+                lower_excluded = np.count_nonzero(
+                    (
+                        sampled_weights[:, weight_idx + 1]
+                        < lower * sampled_weights[:, weight_idx]
+                    )
+                    & negative
+                )
+                upper_excluded = np.count_nonzero(
+                    (
+                        sampled_weights[:, weight_idx + 1]
+                        > upper * sampled_weights[:, weight_idx]
+                    )
+                    & negative
+                )
+                specificity = max(lower_excluded, upper_excluded) / n_negative
+                if self._record_diagnostics:
+                    fr_ratios[weight_idx] = lower, upper
+                    fr_scores[weight_idx] = (
+                        lower_excluded / n_negative,
+                        upper_excluded / n_negative,
+                    )
+                if self._current_cost is not None:
+                    self._current_cost.classifier_fits += 1
+                if specificity > best_specificity:
+                    best_specificity = specificity
+                    best_idx = weight_idx
+                    best_ratio = lower if lower_excluded >= upper_excluded else upper
+        if best_specificity <= self._prune_threshold:
+            model = LogisticRegression(C=np.inf, fit_intercept=False)
+            labels = positive.astype(np.int64)
+            sample_weights = np.where(
+                positive,
+                len(positive) / (2 * n_positive),
+                len(positive) / (2 * n_negative),
+            )
+            features = np.empty((len(sampled_weights), 2))
+            best_accuracy = -1.0
+            for weight_idx in range(n_weights - 1):
+                features[:] = sampled_weights[:, weight_idx : weight_idx + 2]
+                if self._current_cost is not None:
+                    self._current_cost.classifier_fits += 1
+                model.fit(features, labels, sample_weight=sample_weights)
+                first_coefficient, second_coefficient = model.coef_[0]
+                if (
+                    second_coefficient == 0
+                    or first_coefficient / second_coefficient >= 0
+                ):
+                    ratio = 0.5 * (
+                        self.lower_ratio_bounds[weight_idx]
+                        + self.upper_ratio_bounds[weight_idx]
+                    )
+                    predicted = features[:, 1] > ratio * features[:, 0]
+                else:
+                    ratio = -first_coefficient / second_coefficient
+                    predicted = features @ model.coef_[0] > 0.0
+                accuracy = 0.5 * (
+                    np.count_nonzero(predicted & positive) / n_positive
+                    + np.count_nonzero(~predicted & negative) / n_negative
+                )
+                accuracy = max(accuracy, 1.0 - accuracy)
+                if self._record_diagnostics:
+                    lr_ratios[weight_idx] = ratio
+                    lr_scores[weight_idx] = accuracy
+                if accuracy > best_accuracy:
+                    best_accuracy = accuracy
+                    best_idx = weight_idx
+                    best_ratio = ratio
+        if self._record_diagnostics:
+            self.diagnostics = BoundaryDiagnostics(
+                sampled_weights,
+                positive,
+                candidate,
+                lr_ratios,
+                lr_scores,
+                fr_ratios,
+                fr_scores,
+            )
+        return best_idx, float(best_ratio)
 
     def _simulate_weights(
-            self,
-            A: npt.NDArray[np.float64],
-            b: npt.NDArray[np.float64]) -> tuple[
-                npt.NDArray[np.float64], npt.NDArray[np.int_]]:
-        problem = hopsy.Problem(A=A, b=b)
-        problem = hopsy.add_equality_constraints(
-            problem=problem, A_eq=self._A_eq, b_eq=self._b_eq)
+        self,
+    ) -> tuple[
+        np.ndarray[tuple[int, int], np.dtype[np.float64]],
+        np.ndarray[tuple[int], np.dtype[np.int64]],
+    ]:
+        """Draw feasible weights and label their winners with bounded workspace.
 
-        starting_point_red = self._get_chebyshev_center(
-            A=problem.A, b=problem.b)
-        chain = hopsy.MarkovChain(
-            problem=problem, starting_point=starting_point_red)
-        _, simulated_weights = hopsy.sample(
-            markov_chains=chain, rngs=self._rng, n_samples=self._n_samples,
-            thinning=10)
-        simulated_weights = simulated_weights[0]
-
-        simulated_best = self.consequences @ simulated_weights.T
-        simulated_best = simulated_best.argmax(axis=0)
-
-        return simulated_weights, simulated_best
-
-    @staticmethod
-    def _get_chebyshev_center(
-            A: npt.NDArray[np.float64],
-            b: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-        norm_A = np.linalg.norm(A, axis=1, keepdims=True)
-        A_ub = np.hstack([A, norm_A])
-        b_ub = b
-
-        n_vars = A.shape[1]
-        bounds = [(None, None)]*n_vars + [(0, None)]
-
-        c = np.zeros(n_vars + 1)
-        c[-1] = - 1.0
-
-        res = sp.optimize.linprog(
-            c=c, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method="highs")
-        if not res.success:
-            raise ValueError(
-                "Could not find a feasible strictly interior starting point. "
-                "The polytope might be empty or numerically unstable.")
-
-        return res.x[:-1]
-
-    def _plot_simulation(
-            self, X: npt.NDArray[np.float64], y: npt.NDArray[np.bool_],
-            i: int, ki: float):
-        fig, ax = plt.subplots()
-
-        ax.scatter(
-            X[~y, 0], X[~y, 1], marker="x", color="black", label="Others")
-        ax.scatter(
-            X[y, 0], X[y, 1], marker="x", color="red",
-            label="Least common best alternative")
-        ax.scatter(
-            self.weights[i], self.weights[i + 1], marker="x", color="blue",
-            label="True weights")
-
-        x_max = np.max(X[:, 0])
-        x_coords = np.array([0, x_max])
-        y_coords = ki * x_coords
-
-        ax.plot(x_coords, y_coords, color="blue", linestyle="-")
-
-        ax.set_aspect('equal', adjustable='datalim')
-        ax.set_xlabel(rf"Weight $w_{{{i}}}$")
-        ax.set_ylabel(rf"Weight $w_{{{i+1}}}$")
-        ax.legend()
-        ax.grid(True, linestyle=":", alpha=0.6)
-
-        fig.tight_layout()
-        plt.show()
+        The normalization transformation is computed once per instance. Each
+        question projects its current inequalities into those coordinates.
+        Utility blocks contain at most one million entries, avoiding an
+        alternatives-by-samples allocation that grows with problem size.
+        """
+        answers = self.constraint_matrix
+        coefficients = np.vstack(
+            (self._sampling_coefficients, answers @ self._sampling_transformation)
+        )
+        bounds = np.concatenate(
+            (self._sampling_bounds, -answers @ self._sampling_shift)
+        )
+        sampled_weights = sample_weights(
+            coefficients,
+            bounds,
+            self._sampling_transformation,
+            self._sampling_shift,
+            self._rng,
+            self.n_samples,
+            self._current_cost,
+        )
+        sampled_best = np.empty(self.n_samples, dtype=np.int64)
+        block_size = max(1, 1_000_000 // self.consequences.shape[0])
+        for start_idx in range(0, self.n_samples, block_size):
+            stop_idx = min(start_idx + block_size, self.n_samples)
+            utilities = sampled_weights[start_idx:stop_idx] @ self.consequences.T
+            sampled_best[start_idx:stop_idx] = utilities.argmax(axis=1)
+        return sampled_weights, sampled_best
