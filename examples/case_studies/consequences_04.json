@@ -1,0 +1,44 @@
+{
+    "original consequences": [
+        [5.75, 9.25, 8.25, 1300.0, 30.0, 2900.0, 0.3676, 7.8],
+        [1.15, 5.23, 9.71, 300.0, 72.0, 450.0, 0.226, 9.4],
+        [2.08, 5.3, 6.39, 340.0, 41.0, 1850.0, 0.325, 7.9],
+        [1.18, 7.74, 7.13, 350.0, 33.0, 350.0, 0.283, 7.7],
+        [4.54, 29.44, 15.11, 790.0, 31.0, 1050.0, 0.291, 7.17]
+    ],
+    "original weights": [0.0344, 0.0712, 0.0176, 0.2531, 0.1625, 0.1928, 0.1756, 0.0928],
+    "consequences": [
+        [0.0, 0.0, 1.0, 1.0, 0.2825, 0.834, 0.0, 0.7867],
+        [1.0, 0.9608, 0.0, 0.0, 1.0, 1.0, 1.0, 0.6193],
+        [0.96, 0.4118, 0.6992, 0.7381, 0.3274, 0.9971, 0.7978, 1.0],
+        [0.95, 1.0, 0.4025, 0.9286, 0.2377, 0.8963, 0.9935, 0.9151],
+        [0.51, 0.7255, 0.459, 0.9762, 0.0, 0.0, 0.263, 0.0]
+    ],
+    "weights": [0.2531, 0.1928, 0.1756, 0.1625, 0.0928, 0.0712, 0.0344, 0.0176],
+    "normalized weights": true,
+    "normalized consequences": true,
+    "dataset source DOI": "10.1016/j.est.2021.102376",
+    "original criteria": [
+        "C11: Damage on ecosystem",
+        "C12: Damage on human health",
+        "C13: Damage on resource availability",
+        "C21: Investment cost",
+        "C22: Life cycle cost",
+        "C23: Power capital cost",
+        "C31: Technological performance",
+        "C32: Maturity"
+    ],
+    "criteria": [
+        "C21: Investment cost",
+        "C23: Power capital cost",
+        "C31: Technological performance",
+        "C22: Life cycle cost",
+        "C32: Maturity",
+        "C12: Damage on human health",
+        "C11: Damage on ecosystem",
+        "C13: Damage on resource availability"
+    ],
+    "source table": 13,
+    "value transformation": "Observed min-max scaling, with cost columns reversed before sorting; rounded to four decimals.",
+    "source note": "Performances transcribed from Table 13. Table 12 global weights retained."
+}

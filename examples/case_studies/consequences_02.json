@@ -1,0 +1,38 @@
+{
+    "original consequences": [
+        [0.4973, 0.4656, 0.5488, 0.3957, 0.5555],
+        [0.2535, 0.4152, 0.4466, 0.239, 0.283],
+        [0.4716, 0.3887, 0.4963, 0.4691, 0.5005],
+        [0.568, 0.4975, 0.418, 0.6225, 0.4686],
+        [0.3787, 0.4607, 0.2798, 0.4227, 0.3758]
+    ],
+    "original weights": [0.06121, 0.13961, 0.45875, 0.22341, 0.11702],
+    "consequences": [
+        [0.45120000000000005, 0.6043000000000001, 0.5344, 0.5555, 0.5026999999999999],
+        [0.5534, 0.761, 0.5848, 0.283, 0.7464999999999999],
+        [0.5037, 0.5308999999999999, 0.6113, 0.5005, 0.5284],
+        [0.5820000000000001, 0.37749999999999995, 0.5025, 0.4686, 0.43200000000000005],
+        [0.7202, 0.5772999999999999, 0.5393, 0.3758, 0.6213]
+    ],
+    "weights": [0.45875, 0.22341, 0.13961, 0.11702, 0.06121],
+    "normalized weights": true,
+    "normalized consequences": true,
+    "dataset source DOI": "10.1016/j.eswa.2023.122382",
+    "original criteria": [
+        "C1: Refueling time",
+        "C2: Hydrogen loss rate",
+        "C3: System volume",
+        "C4: System mass",
+        "C5: Conformability"
+    ],
+    "criteria": [
+        "C3: System volume",
+        "C4: System mass",
+        "C2: Hydrogen loss rate",
+        "C5: Conformability",
+        "C1: Refueling time"
+    ],
+    "source table": 11,
+    "value transformation": "Published vector-normalized scores retained; cost columns C1-C4 converted with 1-x, and benefit C5 retained.",
+    "source note": "Rounded reference weights retain the documented adjustment to sum to one. Source PIS/NIS identifies C1-C4 as costs and C5 as a benefit."
+}

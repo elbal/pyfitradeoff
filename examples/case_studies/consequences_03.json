@@ -1,0 +1,48 @@
+{
+    "original consequences": [
+        [0.21108, 0.20325, 0.05231, 0.02475, 0.14936, 0.17559, 0.10874],
+        [0.20053, 0.14634, 0.15523, 0.09859, 0.04133, 0.04553, 0.07277],
+        [0.35884, 0.17703, 0.09912, 0.11838, 0.21129, 0.08961, 0.17367],
+        [0.05277, 0.11146, 0.07954, 0.06383, 0.07641, 0.0604, 0.07469],
+        [0.10554, 0.08183, 0.11785, 0.06383, 0.27589, 0.33789, 0.20807],
+        [0.01319, 0.08864, 0.11785, 0.06383, 0.12943, 0.15447, 0.11532],
+        [0.02639, 0.13638, 0.11785, 0.06383, 0.10218, 0.12068, 0.09807],
+        [0.03166, 0.05508, 0.26024, 0.50296, 0.01411, 0.01583, 0.14866]
+    ],
+    "original weights": [0.2544, 0.0453, 0.0621, 0.2873, 0.1414, 0.1702, 0.0393],
+    "consequences": [
+        [1.0, 0.42748, 0.50394, 0.48334, 1.0, 1.0, 0.73415],
+        [0.84559, 0.45801, 0.90778, 0.89602, 0.50503, 0.61591, 1.0],
+        [0.80421, 0.0, 0.77091, 0.24677, 0.77488, 0.82304, 0.25425],
+        [0.91828, 0.88549, 0.86161, 0.76201, 0.86904, 0.38051, 0.98581],
+        [0.91828, 0.73282, 0.0, 0.0, 0.6848, 0.18054, 0.0],
+        [0.91828, 1.0, 0.56952, 0.55948, 0.6848, 0.2265, 0.68551],
+        [0.91828, 0.96181, 0.67444, 0.66357, 0.6848, 0.54869, 0.81301],
+        [0.0, 0.94656, 1.0, 1.0, 0.0, 0.0, 0.4391]
+    ],
+    "weights": [0.2873, 0.2544, 0.1702, 0.1414, 0.0621, 0.0453, 0.0393],
+    "normalized weights": true,
+    "normalized consequences": true,
+    "dataset source DOI": "10.1016/j.ijhydene.2023.10.324",
+    "original criteria": [
+        "C1: CO2 emissions",
+        "C2: Energy efficiency",
+        "C3: Capital cost",
+        "C4: Fixed operating cost",
+        "C5: Variable operating cost",
+        "C6: Feedstock cost",
+        "C7: Equivalent annual cost"
+    ],
+    "criteria": [
+        "C4: Fixed operating cost",
+        "C1: CO2 emissions",
+        "C6: Feedstock cost",
+        "C5: Variable operating cost",
+        "C3: Capital cost",
+        "C2: Energy efficiency",
+        "C7: Equivalent annual cost"
+    ],
+    "source table": 2,
+    "value transformation": "Observed min-max scaling, with cost columns reversed before sorting; rounded to five decimals.",
+    "source note": "CO2 emissions are minimized, unlike the source, which treats the indicator as a benefit. Energy efficiency is maximized. All remaining source columns are costs. Final source weight 0.0394 is adjusted to 0.0393 so weights sum to one."
+}

@@ -1,0 +1,54 @@
+{
+    "original consequences": [
+        [0.9891, 0.4557, 0.9899, 0.8499, 1.0, 1.0, 0.9891, 0.7466, 0.92, 1.0, 0.82, 0.9891, 0.9891],
+        [0.9732, 0.4461, 0.6614, 0.9579, 0.9393, 0.8904, 0.9732, 0.8711, 1.0, 0.9585, 1.0, 0.9732, 0.9732],
+        [0.975, 0.1674, 0.5807, 0.8184, 0.9028, 0.9547, 0.975, 0.7854, 0.7638, 0.7674, 0.6353, 0.975, 0.975],
+        [1.0, 1.0, 1.0, 1.0, 0.9915, 0.7662, 1.0, 1.0, 0.6678, 0.7468, 0.5082, 1.0, 1.0],
+        [0.9777, 0.2754, 0.8217, 0.9461, 0.9822, 0.8622, 0.9777, 0.7805, 0.7033, 0.6384, 0.325, 0.9777, 0.9777]
+    ],
+    "original weights": [0.0118, 0.1426, 0.0907, 0.0689, 0.037, 0.1082, 0.0106, 0.075, 0.1317, 0.1017, 0.2033, 0.009, 0.0095],
+    "consequences": [
+        [0.82, 0.4557, 0.92, 1.0, 1.0, 0.9899, 0.7466, 0.8499, 1.0, 0.9891, 0.9891, 0.9891, 0.9891],
+        [1.0, 0.4461, 1.0, 0.8904, 0.9585, 0.6614, 0.8711, 0.9579, 0.9393, 0.9732, 0.9732, 0.9732, 0.9732],
+        [0.6353, 0.1674, 0.7638, 0.9547, 0.7674, 0.5807, 0.7854, 0.8184, 0.9028, 0.975, 0.975, 0.975, 0.975],
+        [0.5082, 1.0, 0.6678, 0.7662, 0.7468, 1.0, 1.0, 1.0, 0.9915, 1.0, 1.0, 1.0, 1.0],
+        [0.325, 0.2754, 0.7033, 0.8622, 0.6384, 0.8217, 0.7805, 0.9461, 0.9822, 0.9777, 0.9777, 0.9777, 0.9777]
+    ],
+    "weights": [0.2033, 0.1426, 0.1317, 0.1082, 0.1017, 0.0907, 0.075, 0.0689, 0.037, 0.0118, 0.0106, 0.0095, 0.009],
+    "normalized weights": true,
+    "normalized consequences": true,
+    "dataset source DOI": "10.1016/j.jclepro.2021.129233",
+    "original criteria": [
+        "C11: Annual global horizontal irradiance",
+        "C12: Availability of water",
+        "C13: Distribution of hydrogen use sites",
+        "C21: Initial investment cost",
+        "C22: Annual operation and maintenance cost",
+        "C23: Annual income",
+        "C31: Photovoltaic hydrogen production potential",
+        "C32: Safety",
+        "C41: Government support",
+        "C42: Public support",
+        "C43: Demand for hydrogen",
+        "C51: Energy-saving benefit",
+        "C52: Carbon emission reduction"
+    ],
+    "criteria": [
+        "C43: Demand for hydrogen",
+        "C12: Availability of water",
+        "C41: Government support",
+        "C23: Annual income",
+        "C42: Public support",
+        "C13: Distribution of hydrogen use sites",
+        "C32: Safety",
+        "C21: Initial investment cost",
+        "C22: Annual operation and maintenance cost",
+        "C11: Annual global horizontal irradiance",
+        "C31: Photovoltaic hydrogen production potential",
+        "C52: Carbon emission reduction",
+        "C51: Energy-saving benefit"
+    ],
+    "source table": 5,
+    "value transformation": "Published benefit-oriented normalized values retained without further scaling.",
+    "source note": "Final source weight 0.0094 is adjusted to 0.0095 so the rounded weights sum to one. Source normalized scores already incorporate criterion directions."
+}
