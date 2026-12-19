@@ -347,7 +347,7 @@ class OptFITradeoff(FITradeoff):
                     best_idx = weight_idx
                     best_ratio = lower if lower_excluded >= upper_excluded else upper
         if best_specificity <= self._prune_threshold:
-            model = LogisticRegression(C=np.inf, fit_intercept=False)
+            model = LogisticRegression(alpha=0.0, fit_intercept=False, solver="lbfgs")
             labels = positive.astype(np.int64)
             sample_weights = np.where(
                 positive,

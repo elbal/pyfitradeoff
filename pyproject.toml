@@ -15,7 +15,7 @@ requires-python = ">=3.12"
 dependencies = [
     "hopsy",
     "numpy",
-    "scikit-learn",
+    "scikit-learn>=1.10",
     "scipy",
     "ortools"
 ]
