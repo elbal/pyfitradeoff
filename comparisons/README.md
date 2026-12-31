@@ -38,8 +38,8 @@ its simulation driver supplies the reference weights for answers:
 - Ciomek answers impose U(preferred) >= U(other) + epsilon. A possible winner
   must beat every competitor by epsilon under one common feasible vector.
   These retain the author model's strict preference/optimality convention.
-  FITradeoff continues to store closed answers and weak candidate optimality;
-  this difference must be disclosed when reporting comparisons.
+  FITradeoff stores closed answers and accepts ties in candidate optimality,
+  so the two procedures use different answer conventions.
 
 The weight margin is 1e-6. The separate utility epsilon defaults to 1e-4,
 the value shown in the [author README example](https://github.com/kciomek/vfeqs).
@@ -89,18 +89,17 @@ except QuestionBudgetExceeded:
 `solve()` counts additional questions and retains state for continuation.
 It returns only when one possible winner remains. `QuestionBudgetExceeded`
 also reports cases where multiple candidates remain but no informative pair
-is left. Even a unique true winner can leave boundary-tied candidates under
-closed answer constraints. Such cases must be reported as unresolved in
-experiments. The procedure does not select an arbitrary winner or keep
-repeating an answered pair.
+is left; the experiments count these cases as unresolved. The procedure does
+not select an arbitrary winner or keep repeating an answered pair.
 
-Simulation treats an exact utility tie as a valid closed answer in favor of
-the first question alternative; it does not infer an equality constraint.
+`solve()` raises `ValueError` when the true utilities of the two alternatives
+in a question differ by less than epsilon, exact ties included, because a
+strict answer cannot represent them.
 For external answers, call `select_question()` and `answer(preferred, other)`.
 
 `question_scores()` exposes pairs, both successor candidate counts,
 probabilities, and final scores. Hypothetical answers and successor optimality
-use the same closed inequalities as actual answers. `sample_models()` returns
+use the same epsilon-separated inequalities as actual answers. `sample_models()` returns
 feasible normalized weights. E-POA uses uniform-target hopsy sampling with
 100,000 retained samples and thinning 10 by default, matching optimized
 FITradeoff's settings. Sampled ties split probability equally between the two
