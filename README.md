@@ -141,7 +141,14 @@ If you use this library in your research, please cite:
 }
 ```
 
+Please also cite the original FITradeoff method (de Almeida et al., 2016), on which this
+library builds, and Ciomek et al. (2017) when using the comparison heuristics. Both are
+listed below.
+
 ## References
+
+This is an independent implementation. It is not affiliated with or endorsed by the
+authors of the works listed here.
 
 The original FITradeoff method:
 

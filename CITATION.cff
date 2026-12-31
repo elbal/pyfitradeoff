@@ -24,3 +24,56 @@ preferred-citation:
       given-names: Francesco
     - family-names: Gamberini
       given-names: Rita
+references:
+  - type: article
+    notes: Original FITradeoff method.
+    title: "A new method for elicitation of criteria weights in additive models: Flexible and interactive tradeoff"
+    authors:
+      - family-names: de Almeida
+        given-names: Adiel Teixeira
+      - family-names: de Almeida
+        given-names: Jonatas Araujo
+      - family-names: Costa
+        given-names: Ana Paula Cabral Seixas
+      - family-names: de Almeida-Filho
+        given-names: Adiel Teixeira
+    journal: European Journal of Operational Research
+    year: 2016
+    volume: 250
+    issue: 1
+    start: 179
+    end: 191
+    doi: 10.1016/j.ejor.2015.08.058
+  - type: article
+    notes: Choice heuristics implemented for comparison.
+    title: Heuristics for selecting pair-wise elicitation questions in multiple criteria choice problems
+    authors:
+      - family-names: Ciomek
+        given-names: Krzysztof
+      - family-names: Kadziński
+        given-names: Miłosz
+      - family-names: Tervonen
+        given-names: Tommi
+    journal: European Journal of Operational Research
+    year: 2017
+    volume: 262
+    issue: 2
+    start: 693
+    end: 707
+    doi: 10.1016/j.ejor.2017.04.021
+  - type: article
+    notes: Related ranking heuristics.
+    title: Heuristics for prioritizing pair-wise elicitation questions with additive multi-attribute value models
+    authors:
+      - family-names: Ciomek
+        given-names: Krzysztof
+      - family-names: Kadziński
+        given-names: Miłosz
+      - family-names: Tervonen
+        given-names: Tommi
+    journal: Omega
+    year: 2017
+    volume: 71
+    start: 27
+    end: 45
+    doi: 10.1016/j.omega.2016.08.012
