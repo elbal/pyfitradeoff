@@ -148,7 +148,7 @@ listed below.
 ## References
 
 This is an independent implementation. It is not affiliated with or endorsed by the
-authors of the works listed here.
+authors of the works listed here or of the studies cited under `examples/`.
 
 The original FITradeoff method:
 
