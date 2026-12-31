@@ -142,8 +142,8 @@ If you use this library in your research, please cite:
 ```
 
 Please also cite the original FITradeoff method (de Almeida et al., 2016), on which this
-library builds, and Ciomek et al. (2017) when using the comparison heuristics. Both are
-listed below.
+library builds. If you use the E-POA, W-POA-P or RAND-P heuristics in `comparisons/`, cite
+Ciomek et al. (2017) as well. The full references are listed below.
 
 ## References
 
