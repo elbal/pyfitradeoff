@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: If you use this library in your research, please cite the accompanying paper.
+title: pyfitradeoff
+type: software
+version: 2.0.1
+date-released: 2026-12-31
+license: MIT
+repository-code: https://github.com/elbal/pyfitradeoff
+url: https://pypi.org/project/pyfitradeoff/
+authors:
+  - family-names: Balugani
+    given-names: Elia
+preferred-citation:
+  type: unpublished
+  title: Efficient preference elicitation in flexible and interactive tradeoff using sampling and machine learning for query selection
+  year: 2026
+  notes: Manuscript submitted for publication.
+  authors:
+    - family-names: Balugani
+      given-names: Elia
+    - family-names: Zhao
+      given-names: Qian
+    - family-names: Lolli
+      given-names: Francesco
+    - family-names: Gamberini
+      given-names: Rita

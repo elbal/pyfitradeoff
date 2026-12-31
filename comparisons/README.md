@@ -1,7 +1,7 @@
 # Ciomek choice comparison
 
 This folder implements three question-selection heuristics from Ciomek,
-Kadzinski, and Tervonen, *European Journal of Operational Research* 262(2),
+Kadziński, and Tervonen, *European Journal of Operational Research* 262(2),
 693–707 (2017), [DOI: 10.1016/j.ejor.2017.04.021](https://doi.org/10.1016/j.ejor.2017.04.021),
 adapted to FITradeoff's preference model. The related ranking paper is in
 *Omega* 71, 27–45 (2017), [DOI: 10.1016/j.omega.2016.08.012](https://doi.org/10.1016/j.omega.2016.08.012).
@@ -99,8 +99,8 @@ For external answers, call `select_question()` and `answer(preferred, other)`.
 
 `question_scores()` exposes pairs, both successor candidate counts,
 probabilities, and final scores. Hypothetical answers and successor optimality
-use the same epsilon-separated inequalities as actual answers. `sample_models()` returns
-feasible normalized weights. E-POA uses uniform-target hopsy sampling with
+use the same epsilon-separated inequalities as actual answers.
+`sample_models()` returns feasible normalized weights. E-POA uses uniform-target hopsy sampling with
 100,000 retained samples and thinning 10 by default, matching optimized
 FITradeoff's settings. Sampled ties split probability equally between the two
 binary answers. Supplied samples can be passed to `question_scores()` for

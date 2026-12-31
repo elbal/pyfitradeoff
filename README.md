@@ -31,6 +31,16 @@ This installs the engines only. The Qt interface is optional:
 pip install "pyfitradeoff[gui]"
 ```
 
+The experiments, notebooks and example data are in the
+[source repository](https://github.com/elbal/pyfitradeoff):
+
+```bash
+git clone https://github.com/elbal/pyfitradeoff.git
+```
+
+Changes between versions are listed in the
+[changelog](https://github.com/elbal/pyfitradeoff/blob/main/CHANGELOG.md).
+
 ## Quick start
 
 The engine receives the marginal values of the alternatives, with criteria in
@@ -66,10 +76,13 @@ engine = FITradeoff(values, weight_pattern(weights))
 winner = run_simulation(engine, weights, max_questions=30)
 ```
 
-The [engine guide](docs/engine.md) covers the preference assumptions, the LR and FR
-settings, inconsistent answers, CSV preparation and cost records.
+The [engine guide](https://github.com/elbal/pyfitradeoff/blob/main/docs/engine.md)
+covers the preference assumptions, the LR and FR settings, inconsistent answers, CSV
+preparation and cost records.
 
 ## Interactive use
+
+From a source checkout, which contains the example table:
 
 ```bash
 pyfitradeoff examples/decision_problem.csv --method FR
@@ -79,7 +92,7 @@ pyfitradeoff-gui
 Both applications start from a table of raw performances, ask for criterion directions
 and the ranking of the criteria, and then run the original, LR or FR method on the same
 problem, so the three can be compared question by question. See the
-[interface guide](docs/interfaces.md).
+[interface guide](https://github.com/elbal/pyfitradeoff/blob/main/docs/interfaces.md).
 
 ## Repository layout
 
@@ -87,9 +100,9 @@ problem, so the three can be compared question by question. See the
 | --- | --- | --- |
 | `src/pyfitradeoff/` | Engines, questions, cost records, simulation driver and CSV preparation. | `pip install pyfitradeoff` |
 | `src/pyfitradeoff/app/` | Terminal and Qt interfaces. Importing `pyfitradeoff` does not load them. | The `gui` extra, for Qt |
-| `comparisons/` | Ciomek, Kadziński and Tervonen choice heuristics and their verification. See [its guide](comparisons/README.md). | Source checkout |
-| `examples/` | Example decision problem and the case-study inputs. See [its guide](examples/README.md). | Source checkout |
-| `experiments/` | Runners of the generated-data and case-study experiments. See [its guide](experiments/README.md). | Source checkout |
+| `comparisons/` | Ciomek, Kadziński and Tervonen choice heuristics and their verification. See [its guide](https://github.com/elbal/pyfitradeoff/blob/main/comparisons/README.md). | Source checkout |
+| `examples/` | Example decision problem and the case-study inputs. See [its guide](https://github.com/elbal/pyfitradeoff/blob/main/examples/README.md). | Source checkout |
+| `experiments/` | Runners of the generated-data and case-study experiments. See [its guide](https://github.com/elbal/pyfitradeoff/blob/main/experiments/README.md). | Source checkout |
 | `notebooks/` | JupyterLab notebooks that call the runners. | Source checkout, `notebook` extra |
 
 ## Reproducing the experiments
@@ -102,13 +115,14 @@ uv run --extra notebook jupyter lab notebooks/
 
 | Notebook | Content |
 | --- | --- |
-| [Generated experiments](notebooks/01_generated_experiments.ipynb) | Broad 7200-instance study, larger instances, target and parameter checks, comparator and answer-convention check. |
-| [Case studies](notebooks/02_case_studies.ipynb) | Water-management and battery illustrations, and four additional literature cases. |
-| [Worked example](notebooks/03_worked_example.ipynb) | The three-alternative example, question by question. |
+| [Generated experiments](https://github.com/elbal/pyfitradeoff/blob/main/notebooks/01_generated_experiments.ipynb) | Broad 7200-instance study, larger instances, target and parameter checks, comparator and answer-convention check. |
+| [Case studies](https://github.com/elbal/pyfitradeoff/blob/main/notebooks/02_case_studies.ipynb) | Water-management and battery illustrations, and four additional literature cases. |
+| [Worked example](https://github.com/elbal/pyfitradeoff/blob/main/notebooks/03_worked_example.ipynb) | The three-alternative example, question by question. |
 
 All inputs are generated from fixed seeds or read from `examples/`. The same runners
-work from the terminal; the [experiment guide](experiments/README.md) lists the
-protocols, settings and commands. Results are written under the ignored `data/` folder.
+work from the terminal; the
+[experiment guide](https://github.com/elbal/pyfitradeoff/blob/main/experiments/README.md)
+lists the protocols, settings and commands. Results are written under the ignored `data/` folder.
 
 ## Citation
 
@@ -152,6 +166,7 @@ reproduce the experiments.
 
 ## License
 
-The code is released under the [MIT License](LICENSE). The licence does not extend to
-the case-study data described above. Optional third-party dependencies, including Qt
-through PySide6, retain their own licences.
+The code is released under the
+[MIT License](https://github.com/elbal/pyfitradeoff/blob/main/LICENSE).
+The licence does not extend to the case-study data described above. Optional third-party
+dependencies, including Qt through PySide6, retain their own licences.
